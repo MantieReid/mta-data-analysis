@@ -152,6 +152,28 @@ function mta_more_stations_fetch()
         '$select' => 'station_name, line, artist, art_title, art_date, art_material, art_image_link', '$where' => "agency = 'NYCT'"]), $names);
 }
 
+/**
+ * The MTA's art list has some letters broken by a wrong conversion: "Juan Sâ€¡nchez" for "Juan Sánchez".
+ * Undoes it step by step; text that isn't broken stays as it is.
+ */
+function mta_more_text($s)
+{
+    $s = trim((string) $s);
+    $again = 0;
+    while ($again < 3 && preg_match('/[\x{C2}\x{C3}\x{C5}\x{E2}][\x{80}-\x{BF}\x{152}-\x{17E}\x{2013}-\x{20AC}]/u', $s)) {
+        $b = mb_convert_encoding($s, 'Windows-1252', 'UTF-8');
+        if (!mb_check_encoding($b, 'UTF-8') || mb_convert_encoding($b, 'UTF-8', 'Windows-1252') !== $s) {
+            break;
+        }
+        $s = $b;
+        $again++;
+    }
+    // What is left inside a word is an old Mac letter read as a Windows one.
+    return $again ? preg_replace_callback('/(?<=\p{L})[\x{2021}\x{17D}\x{2019}\x{2014}\x{153}\x{2013}\x{178}](?=\p{L}|\s|$)/u', function ($m) {
+        return ["\u{2021}" => 'á', "\u{17D}" => 'é', "\u{2019}" => 'í', "\u{2014}" => 'ó', "\u{153}" => 'ú', "\u{2013}" => 'ñ', "\u{178}" => 'ü'][$m[0]];
+    }, $s) : $s;
+}
+
 /** Art rows → [complex id => [art...]], matched by station name and a shared line; unmatched rows are counted. */
 function mta_more_art(array $rows, array $names)
 {
@@ -175,8 +197,8 @@ function mta_more_art(array $rows, array $names)
             continue;
         }
         $link = $r['art_image_link']['url'] ?? (is_string($r['art_image_link'] ?? null) ? $r['art_image_link'] : '');
-        $art[$hit][] = ['title' => trim($r['art_title'] ?? ''), 'artist' => trim($r['artist'] ?? ''), 'year' => trim($r['art_date'] ?? ''),
-                        'material' => trim($r['art_material'] ?? ''), 'url' => strpos($link, 'https://') === 0 ? $link : ''];
+        $art[$hit][] = ['title' => mta_more_text($r['art_title'] ?? ''), 'artist' => mta_more_text($r['artist'] ?? ''), 'year' => trim($r['art_date'] ?? ''),
+                        'material' => mta_more_text($r['art_material'] ?? ''), 'url' => strpos($link, 'https://') === 0 ? $link : ''];
     }
     return ['art' => $art, 'art_unmatched' => $unmatched];
 }

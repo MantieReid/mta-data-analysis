@@ -289,7 +289,7 @@ function mta_nd_cars_fetch()
         }
     }
     $classes = [];
-    foreach ($latest as $cc => $r) {
+    foreach ($latest as $cc => $r) { if (!isset($r['_12_month_average_mdbf'])) continue;
         $classes[] = ['cc' => $cc, 'mdbf' => (float) $r['_12_month_average_mdbf'], 'cars' => (int) $r['number_of_cars'], 'lines' => $lines_for($cc),
                       'per_month' => ($fails[$cc][0] ?? 0) / max(1, $fails[$cc][1] ?? 0)];
     }
@@ -463,6 +463,12 @@ add_shortcode('mta_subway_cars', 'mta_nd_cars_page');
 
 /* ---------- subway planned work ---------- */
 
+/** "Bergen St (2,3);Cathedral Pkwy (110 St) (1)" as a list, each station once. Split at ";", or at a comma outside brackets. */
+function mta_nd_station_list($s)
+{
+    return array_values(array_unique(array_filter(array_map('trim', preg_split('/;|,(?![^()]*\))/', (string) $s)), 'strlen')));
+}
+
 function mta_nd_work_fetch()
 {
     $max = mta_nd_q('umx2-k5hm', 'SELECT max(start_time) AS m')[0]['m'] ?? null;
@@ -489,11 +495,8 @@ function mta_nd_work_fetch()
         }
         if (!empty($r['impacted_stations'])) {
             $with_st++;
-            preg_match_all('/\s*([^,(]+(?:\([^)]*\))?)/', $r['impacted_stations'], $mm);
-            foreach ($mm[1] as $s) {
-                if (($s = trim($s)) !== '') {
-                    $by_station[$s] = ($by_station[$s] ?? 0) + 1;
-                }
+            foreach (mta_nd_station_list($r['impacted_stations']) as $s) {
+                $by_station[$s] = ($by_station[$s] ?? 0) + 1;
             }
         }
         foreach (array_unique(array_filter(array_map('trim', explode(',', $r['impacted_boroughs'] ?? '')))) as $b) {
@@ -722,7 +725,7 @@ function mta_nd_buses_fetch()
         }
     }
 
-    $fe = mta_nd_q('uv5h-dfhp', 'SELECT time_period, trip_type, fare_evasion ORDER BY time_period');
+    $fe = mta_nd_q('uv5h-dfhp', 'SELECT quarter AS time_period, trip_type, fare_evasion WHERE spatial_grain = \'system\' AND time_grain = \'quarterly\' ORDER BY quarter');
     $tot = [];
     $types = [];
     $q_last = max(array_column($fe, 'time_period'));

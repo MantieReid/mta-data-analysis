@@ -319,8 +319,8 @@ function mta_map_step()
         update_option(MTA_MAP_OPTION, ['updated' => $data['updated'], 'checked' => gmdate('c'), 'latest' => gmdate('Y-m-d'), 'source' => $stamp,
                                        'size' => strlen($json), 'routes' => count($data['routes']), 'stops' => count($data['stops'])], false);
         delete_option('mta_ridership_map_error');
-        if (function_exists('rocket_clean_domain')) {
-            rocket_clean_domain();
+        if (function_exists('mta_ridership_clean_urls')) {
+            mta_ridership_clean_urls([home_url('/' . MTA_MAP_SLUG . '/')]);
         }
     } catch (Throwable $e) {
         update_option('mta_ridership_map_error', gmdate('c') . ' ' . $e->getMessage(), false);

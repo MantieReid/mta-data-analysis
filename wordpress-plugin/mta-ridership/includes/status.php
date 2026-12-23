@@ -62,6 +62,50 @@ function mta_ridership_steps()
     return apply_filters('mta_ridership_steps', $steps);
 }
 
+/**
+ * The big monthly datasets are not part of the daily chain. Each one looks for a new month once a week, on its own day at
+ * 16:30 UTC, away from the daily refresh, backups and other jobs. Without a new month that takes a second or two.
+ * Days: 0 = Sunday.
+ */
+const MTA_RIDERSHIP_WEEKLY_HOOK = 'mta_ridership_weekly_step';
+
+function mta_ridership_weekly_days()
+{
+    return apply_filters('mta_ridership_weekly_days', ['busspeeds' => 3, 'flows' => 4, 'buslanes' => 5, 'map' => 6]);
+}
+
+/** The next $dow at 16:30 UTC after $now. */
+function mta_ridership_weekly_time($dow, $now)
+{
+    $t = gmmktime(16, 30, 0, (int) gmdate('n', $now), (int) gmdate('j', $now) + ($dow - (int) gmdate('w', $now) + 7) % 7, (int) gmdate('Y', $now));
+    return $t > $now ? $t : $t + WEEK_IN_SECONDS;
+}
+
+add_action('init', function () {
+    if (!wp_doing_cron() && !is_admin() && !(defined('WP_CLI') && WP_CLI)) {
+        return; // visitors never wait for this
+    }
+    foreach (mta_ridership_weekly_days() as $key => $dow) {
+        if (!wp_next_scheduled(MTA_RIDERSHIP_WEEKLY_HOOK, [$key])) {
+            wp_schedule_event(mta_ridership_weekly_time($dow, time()), 'weekly', MTA_RIDERSHIP_WEEKLY_HOOK, [$key]);
+        }
+    }
+});
+
+add_action(MTA_RIDERSHIP_WEEKLY_HOOK, function ($key, $tries = 0) {
+    if (!isset(mta_ridership_weekly_days()[$key], mta_ridership_steps()[$key])) {
+        return;
+    }
+    $load = function_exists('sys_getloadavg') ? sys_getloadavg() : false;
+    if ($load && $load[0] > 1.5 && $tries < 6) { // busy: try again in half an hour, for up to 3 hours, then wait for next week
+        wp_schedule_single_event(time() + 1800, MTA_RIDERSHIP_WEEKLY_HOOK, [$key, $tries + 1]);
+        return;
+    }
+    if (!$load || $load[0] <= 1.5) {
+        mta_ridership_run_step($key);
+    }
+}, 10, 2);
+
 /** Take the shared lock. True if we got it; a lock older than MTA_RIDERSHIP_LOCK_SECONDS is taken over. */
 function mta_ridership_lock($owner)
 {

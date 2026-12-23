@@ -94,7 +94,7 @@ add_filter('wp_robots', function ($r) {
 function mta_nt_step()
 {
     if (function_exists('set_time_limit')) {
-        @set_time_limit(900);
+        @set_time_limit(1800); // the ferry part asks month by month, which can take a while
     }
     $parts = ['mta_nt_sif' => 'mta_nt_sif_fetch', 'mta_nt_ferry' => 'mta_nt_ferry_fetch', 'mta_nt_regional' => 'mta_nt_regional_fetch', 'mta_nt_omny' => 'mta_nt_omny_fetch',
               'mta_nt_alerts' => 'mta_nt_alerts_fetch', 'mta_nt_projects' => 'mta_nt_projects_fetch'];
@@ -151,38 +151,78 @@ function mta_nt_ferry_stop($s)
     return $map[strtolower($s)] ?? $s;
 }
 
-/** NYC Ferry boardings: every month since 2017, and by route, stop and hour for the last 12 full months. */
+/**
+ * NYC Ferry boardings: every month since 2017, and by route, stop and hour for the last 12 full months.
+ * The data is one row per boat stop per hour, too big to add up in one question (the city's server gives up), so it is
+ * asked one month at a time. Months already kept never change except the last two, so only those and newer are asked.
+ */
 function mta_nt_ferry_fetch()
 {
-    $months = [];
-    foreach (mta_nt_nyc('t5n6-gx8c', ['$select' => 'date_trunc_ym(date) AS m, sum(boardings) AS n, count(distinct date) AS d', '$group' => 'm', '$order' => 'm']) as $r) {
-        $months[mta_more_month($r['m'])] = ['n' => (int) $r['n'], 'days' => (int) $r['d']];
+    $ask = function (array $p) {
+        for ($n = 0; ; $n++) {
+            try {
+                return mta_nt_nyc('t5n6-gx8c', $p);
+            } catch (Throwable $e) {
+                if ($n >= 3) {
+                    throw $e;
+                }
+                sleep(20 * ($n + 1)); // the server is busy: wait and ask again
+            }
+        }
+    };
+    $range = function ($m) { return "date >= '$m-01' AND date < '" . mta_tm_next($m) . "-01'"; };
+    $old = get_option('mta_nt_ferry') ?: [];
+    $months = $old['months'] ?? [];
+    // Ask for the last 13 months again: the city corrects them later (July and August 2026 were first published twice).
+    $since = $months ? mta_more_month(array_key_last($months) . '-01', 12) : '2017-05';
+    $before = $months;
+    foreach (array_keys($months) as $m) {
+        if ($m >= $since) {
+            unset($months[$m]);
+        }
+    }
+    $now = gmdate('Y-m');
+    for ($m = $since; $m <= $now; $m = mta_tm_next($m)) {
+        $r = $ask(['$select' => 'sum(boardings) AS n, count(distinct date) AS d', '$where' => $range($m)])[0] ?? [];
+        if (!empty($r['n'])) {
+            $months[$m] = ['n' => (int) $r['n'], 'days' => (int) $r['d']];
+        }
+        sleep(2);
     }
     if (!$months) {
         throw new Exception('No ferry months');
     }
+    ksort($months);
     $latest = array_key_last($months);
     if ($months[$latest]['days'] < (int) gmdate('t', strtotime("$latest-01 UTC"))) { // part-way through: use the month before
         $latest = mta_more_month("$latest-01", 1);
     }
     $from = mta_more_month("$latest-01", 11);
-    $w = "date >= '$from-01' AND date < '" . mta_tm_next($latest) . "-01'";
+    if ($before === $months && ($old['latest'] ?? '') === $latest && !empty($old['routes']) && !empty($old['hours'])) {
+        return ['months' => $months] + $old; // same 12 months as last time: the route, stop and hour totals are already kept
+    }
     $x = ['months' => $months, 'latest' => $latest, 'from' => $from, 'routes' => [], 'stops' => [], 'route_stops' => [], 'hours' => []];
-    foreach (mta_nt_nyc('t5n6-gx8c', ['$select' => 'route, stop, sum(boardings) AS n', '$where' => $w, '$group' => 'route, stop']) as $r) {
-        $stop = mta_nt_ferry_stop($r['stop'] ?? '');
-        if ($stop === '' || $stop === '(blank)') {
-            continue;
+    for ($m = $from; $m <= $latest; $m = mta_tm_next($m)) {
+        foreach ($ask(['$select' => 'route, stop, sum(boardings) AS n', '$where' => $range($m), '$group' => 'route, stop']) as $r) {
+            $stop = mta_nt_ferry_stop($r['stop'] ?? '');
+            if ($stop === '' || $stop === '(blank)') {
+                continue;
+            }
+            $n = (int) $r['n'];
+            $x['routes'][$r['route']] = ($x['routes'][$r['route']] ?? 0) + $n;
+            $x['stops'][$stop] = ($x['stops'][$stop] ?? 0) + $n;
+            $x['route_stops'][$r['route']][$stop] = ($x['route_stops'][$r['route']][$stop] ?? 0) + $n;
         }
-        $n = (int) $r['n'];
-        $x['routes'][$r['route']] = ($x['routes'][$r['route']] ?? 0) + $n;
-        $x['stops'][$stop] = ($x['stops'][$stop] ?? 0) + $n;
-        $x['route_stops'][$r['route']][$stop] = ($x['route_stops'][$r['route']][$stop] ?? 0) + $n;
+        sleep(2);
+        foreach ($ask(['$select' => 'typeday, hour, sum(boardings) AS n, count(distinct date) AS d', '$where' => $range($m), '$group' => 'typeday, hour']) as $r) {
+            $h = &$x['hours'][$r['typeday']][(int) $r['hour']];
+            $h = ['n' => ($h['n'] ?? 0) + (int) $r['n'], 'days' => ($h['days'] ?? 0) + (int) $r['d']]; // months don't share days, so days add up
+            unset($h);
+        }
+        sleep(2);
     }
     arsort($x['routes']);
     arsort($x['stops']);
-    foreach (mta_nt_nyc('t5n6-gx8c', ['$select' => 'typeday, hour, sum(boardings) AS n, count(distinct date) AS d', '$where' => $w, '$group' => 'typeday, hour']) as $r) {
-        $x['hours'][$r['typeday']][(int) $r['hour']] = ['n' => (int) $r['n'], 'days' => (int) $r['d']];
-    }
     return $x;
 }
 

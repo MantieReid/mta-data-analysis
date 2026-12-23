@@ -185,7 +185,7 @@ function mta_busspeeds_step()
             sort($ids);
             $st['building'] = $latest;
             $st['todo'] = $ids;
-            $st['routes'] = [];
+            $st['new_routes'] = []; // the pages keep last month's list until everything is built
         }
         while (!empty($st['todo']) && time() < $deadline) {
             $id = $st['todo'][0];
@@ -206,7 +206,7 @@ function mta_busspeeds_step()
                 if (file_put_contents($path, wp_json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) === false) {
                     throw new Exception("Could not write the file for $id");
                 }
-                $st['routes'][$slug] = mta_buses_label($key);
+                $st['new_routes'][$slug] = mta_buses_label($key);
             }
             array_shift($st['todo']);
             update_option(MTA_BUSSPEEDS_OPTION, $st, false);
@@ -214,7 +214,9 @@ function mta_busspeeds_step()
         if (!empty($st['todo'])) {
             wp_schedule_single_event(time() + 60, MTA_BUSSPEEDS_HOOK); // next batch
         } elseif (($st['month'] ?? '') !== $latest) {
-            $st['segs'] = mta_busspeeds_build_all($latest, $st['routes']);
+            $st['segs'] = mta_busspeeds_build_all($latest, $st['new_routes']);
+            $st['routes'] = $st['new_routes'];
+            unset($st['new_routes']);
             $st['month'] = $latest;
             $st['latest'] = $latest; // the status page reads it as a month
             $st['updated'] = gmdate('c');
